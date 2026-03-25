@@ -55,5 +55,16 @@ bool BBS3DTest::load_config(const std::string& config) {
   timeout_msec = conf["timeout_msec"].as<int>();
 
   use_gicp = conf["use_gicp"].as<bool>();
+
+  // Ground truth (optional)
+  if (conf["ground_truth_file"] && !conf["ground_truth_file"].as<std::string>().empty()) {
+    ground_truth_path = conf["ground_truth_file"].as<std::string>();
+    use_ground_truth = true;
+    std::cout << "[YAML] Ground truth file: " << ground_truth_path << std::endl;
+  } else {
+    use_ground_truth = false;
+    std::cout << "[YAML] Ground truth not provided, skipping comparison" << std::endl;
+  }
+
   return true;
 }

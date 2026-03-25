@@ -23,6 +23,7 @@ endif()
 
 # Common include directories
 find_package(PCL REQUIRED)
+find_package(GLOG REQUIRED)
 include_directories(
   ${PROJECT_SOURCE_DIR}/include
   ${PCL_INCLUDE_DIRS}
@@ -32,16 +33,22 @@ include_directories(
 set(COMMON_LIBRARIES
   ${PCL_LIBRARIES}
   yaml-cpp
+  glog
 )
 
 # cpu_test
 add_executable(cpu_test
   src/cpu_test.cpp
+  src/icp_localizer.cpp
 )
 
 target_link_libraries(cpu_test
   ${COMMON_LIBRARIES}
   ${cpu_bbs3d_LIBRARY}
+)
+
+target_include_directories(cpu_test
+  PRIVATE ${cpu_bbs3d_INCLUDE_DIRS}
 )
 
 # voxelmaps saver
@@ -52,6 +59,10 @@ add_executable(saver
 target_link_libraries(saver
   ${cpu_bbs3d_LIBRARY}
   ${Boost_LIBRARIES}
+)
+
+target_include_directories(saver
+ PRIVATE ${cpu_bbs3d_INCLUDE_DIRS}
 )
 
 # CUDA

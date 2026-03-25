@@ -37,4 +37,8 @@ private:
 
   // align
   bool use_gicp;
+
+  // ground truth
+  bool use_ground_truth;
+  std::string ground_truth_path;
 };

@@ -1,11 +1,17 @@
 ################[Necessary]################
 ## Folder paths
-target_clouds: "your_path/target"
-source_clouds: "your_path/source"
-output_folder: "your_path/output"
+target_clouds: "/home/xiangweizeng/3D_slam/3d_bbs/test_data/floor2_scene/target"
+source_clouds: "/home/xiangweizeng/3D_slam/3d_bbs/test_data/floor2_scene/source2"
+output_folder: "/home/xiangweizeng/3D_slam/3d_bbs/test_data/floor2_scene/output"
+
+## Ground truth poses for comparison (optional)
+# Format: filename x y z qw qx qy qz (one pose per line)
+# Leave empty or comment out to disable comparison
+ground_truth_file: "/home/xiangweizeng/3D_slam/3d_bbs/test_data/floor2_scene/poses.txt"
+# ground_truth_file: ""  # off: comment out or leave empty
 
 ## 3D-BBS parameters
-min_level_res: 1.0 # [m], e.g. outdoor: 1.0, indoor: 0.5
+min_level_res: 0.5 # [m], e.g. outdoor: 1.0, indoor: 0.5
 max_level: 6
 
 ## Angular search range [rad]
@@ -22,7 +28,7 @@ score_threshold_percentage: 0.9
 tar_leaf_size: 0.1 # off: 0.0
 
 ## Downsample source clouds [m]
-src_leaf_size: 2.0 # off: 0.0
+src_leaf_size: 0.5 # off: 0.0
 
 ## Crop source clouds [m]
 min_scan_range: 0.0 # [m]
@@ -34,4 +40,4 @@ max_scan_range: 100.0 # [m]
 timeout_msec: 0 # off: 0
  
 ## Final align (evaluate the error)
-use_gicp: false 
+use_gicp: false

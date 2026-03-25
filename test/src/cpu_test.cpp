@@ -4,12 +4,64 @@
 
 #include <test.hpp>
 #include <load_yaml.hpp>
+#include "icp_localizer.h"
 #include <chrono>
+#include <fstream>
+#include <sstream>
+#include <map>
 
 #include <pcl/common/transforms.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/point_types.h>
 #include <pcl/registration/gicp.h>
+
+// Ground truth pose structure
+struct PoseWithQuaternion {
+  Eigen::Vector3d translation;
+  Eigen::Quaterniond quaternion;
+};
+
+// Load ground truth poses from file
+// Format: filename x y z qw qx qy qz
+bool load_ground_truth(const std::string& gt_path, std::map<std::string, PoseWithQuaternion>& gt_poses) {
+  std::ifstream file(gt_path);
+  if (!file.is_open()) {
+    std::cout << "[ERROR] Failed to open ground truth file: " << gt_path << std::endl;
+    return false;
+  }
+
+  std::string line;
+  while (std::getline(file, line)) {
+    std::stringstream ss(line);
+    std::string filename;
+    double x, y, z, qx, qy, qz, qw;
+    
+    ss >> filename >> x >> y >> z >> qw >> qx >> qy >> qz;
+    
+    PoseWithQuaternion pose;
+    pose.translation = Eigen::Vector3d(x, y, z);
+    pose.quaternion = Eigen::Quaterniond(qw, qx, qy, qz);
+    
+    gt_poses[filename] = pose;
+  }
+  
+  file.close();
+  std::cout << "[Ground Truth] Loaded " << gt_poses.size() << " poses" << std::endl;
+  return true;
+}
+
+// Compute translation error (meters)
+double compute_translation_error(const Eigen::Isometry3d& estimated, const Eigen::Isometry3d& ground_truth) {
+  Eigen::Vector3d error_t = estimated.translation() - ground_truth.translation();
+  return error_t.norm();
+}
+
+// Compute rotation error (radians)
+double compute_rotation_error(const Eigen::Isometry3d& estimated, const Eigen::Isometry3d& ground_truth) {
+  Eigen::Matrix3d error_r = estimated.rotation().inverse() * ground_truth.rotation();
+  Eigen::AngleAxisd angle_axis(error_r);
+  return angle_axis.angle();
+}
 
 std::string create_date() {
   time_t t = time(nullptr);
@@ -34,6 +86,20 @@ int BBS3DTest::run(std::string config) {
     std::cout << "[ERROR]  Loading config file failed" << std::endl;
     return 1;
   };
+
+  // Load ground truth poses (if provided)
+  std::map<std::string, PoseWithQuaternion> gt_poses;
+  if (use_ground_truth) {
+    if (!load_ground_truth(ground_truth_path, gt_poses)) {
+      std::cout << "[WARNING] Failed to load ground truth, skipping comparison" << std::endl;
+      use_ground_truth = false;
+    }
+  }
+
+  // Statistics for ground truth comparison
+  double sum_trans_error = 0.0;
+  double sum_rot_error = 0.0;
+  int num_compared = 0;
 
   // Load target pcds
   std::cout << "[Setting] Loading target pcds..." << std::endl;
@@ -67,6 +133,33 @@ int BBS3DTest::run(std::string config) {
   std::string pcd_save_folder_path = output_path + "/" + date;
   boost::filesystem::create_directory(pcd_save_folder_path);
 
+  // Open error log file for ground truth comparison (CSV format)
+  std::ofstream error_log_file;
+  if (use_ground_truth) {
+    std::string error_log_path = pcd_save_folder_path + "/errors.csv";
+    error_log_file.open(error_log_path);
+    if (!error_log_file.is_open()) {
+      std::cout << "[WARNING] Failed to open error log file: " << error_log_path << std::endl;
+      use_ground_truth = false;
+    } else {
+      error_log_file << "filename,bbs_time[ms],bbs_trans_error[m],bbs_rot_error[deg],refine_time[ms],refine_trans_error[m],refine_rot_error[deg]\n";
+      std::cout << "[Ground Truth] Error log file: " << error_log_path << std::endl;
+    }
+  }
+
+  // Create ICPLocalizer for refine matching
+  std::unique_ptr<ICPLocalizer> icp_localizer;
+  if (use_ground_truth) {
+    ICPConfig icp_config;
+    icp_localizer = std::make_unique<ICPLocalizer>(icp_config);
+    icp_localizer->loadMap(tar_path + "/map.pcd");
+    
+    // Export ICP config to output folder for record
+    std::string icp_config_path = pcd_save_folder_path + "/icp_config.yaml";
+    icp_localizer->exportConfig(icp_config_path);
+    std::cout << "[Config] ICP config exported to: " << icp_config_path << std::endl;
+  }
+
   // ====3D-BBS====
   std::unique_ptr<cpu::BBS3D> bbs3d_ptr(new cpu::BBS3D);
 
@@ -99,7 +192,7 @@ int BBS3DTest::run(std::string config) {
   int num_localized = 0;
   for (const auto& src_cloud : src_cloud_set) {
     std::cout << "-------------------------------" << std::endl;
-    std::cout << "[Localize] pcd file name: " << src_cloud.first << std::endl;
+    std::cout << "[Localize] pcd file name: " << src_cloud.first << ", points size: " << src_cloud.second->size() << std::endl;
     std::vector<Eigen::Vector3d> src_points;
     pciof::pcl_to_eigen(src_cloud.second, src_points);
     bbs3d_ptr->set_src_points(src_points);
@@ -135,12 +228,98 @@ int BBS3DTest::run(std::string config) {
       std::cout << "[Localize] Translation error: " << error_t << ", Rotation error: " << error_r << std::endl;
     } else {
       pcl::transformPointCloud(*src_cloud.second, *output_cloud_ptr, bbs3d_ptr->get_global_pose());
+      std::cout << "[Localize] Transformation matrix: " << std::endl;
+      std::cout << bbs3d_ptr->get_global_pose() << std::endl;
+    }
+
+    // Ground truth comparison
+    if (use_ground_truth) {
+      // Convert filename to match ground truth format (e.g., "1" -> "1.pcd")
+      std::string gt_filename = src_cloud.first + ".pcd";
+      auto gt_it = gt_poses.find(gt_filename);
+      if (gt_it != gt_poses.end()) {
+        Eigen::Isometry3d bbs_pose;
+        bbs_pose.matrix() = bbs3d_ptr->get_global_pose();
+        
+        Eigen::Isometry3d ground_truth_pose = Eigen::Isometry3d::Identity();
+        ground_truth_pose.translation() = gt_it->second.translation;
+        ground_truth_pose.linear() = gt_it->second.quaternion.toRotationMatrix();
+        
+        // BBS (coarse) matching error
+        double bbs_trans_error = compute_translation_error(bbs_pose, ground_truth_pose);
+        double bbs_rot_error = compute_rotation_error(bbs_pose, ground_truth_pose);
+        double bbs_rot_error_deg = bbs_rot_error * 180.0 / M_PI;
+        
+        // Refine matching using NDT+ICP
+        icp_localizer->setSource(src_cloud.second);
+        Eigen::Matrix4f initial_guess = bbs3d_ptr->get_global_pose().cast<float>();
+        
+        auto refine_start = std::chrono::high_resolution_clock::now();
+        bool refine_success = icp_localizer->align(initial_guess);
+        auto refine_end = std::chrono::high_resolution_clock::now();
+        double refine_time = std::chrono::duration_cast<std::chrono::nanoseconds>(refine_end - refine_start).count() / 1e6;
+        
+        double refine_trans_error = 99999;
+        double refine_rot_error = 99999;
+        double refine_rot_error_deg = 99999;
+        
+        if (refine_success) {
+          Eigen::Isometry3d refine_pose;
+          refine_pose.matrix() = icp_localizer->getFinalTransformation().cast<double>();
+          
+          refine_trans_error = compute_translation_error(refine_pose, ground_truth_pose);
+          refine_rot_error = compute_rotation_error(refine_pose, ground_truth_pose);
+          refine_rot_error_deg = refine_rot_error * 180.0 / M_PI;
+          
+          std::cout << "[Refine] Refine matching successful" << std::endl;
+          std::cout << "[Refine] Time: " << refine_time << " [ms]" << std::endl;
+          std::cout << "[Refine] Translation error: " << refine_trans_error << " [m], "
+                    << "Rotation error: " << refine_rot_error_deg << " [deg]" << std::endl;
+          
+          pcl::transformPointCloud(*src_cloud.second, *output_cloud_ptr, icp_localizer->getFinalTransformation());
+        } else {
+          std::cout << "[Refine] Refine matching failed" << std::endl;
+        }
+        
+        std::cout << "[Ground Truth] BBS Translation error: " << bbs_trans_error << " [m], "
+                  << "BBS Rotation error: " << bbs_rot_error_deg << " [deg]" << std::endl;
+        
+        // Write to error log file (CSV format)
+        if (error_log_file.is_open()) {
+          error_log_file << gt_filename << "," << bbs3d_ptr->get_elapsed_time() << "," 
+                        << bbs_trans_error << "," << bbs_rot_error_deg << ","
+                        << refine_time << "," << refine_trans_error << "," 
+                        << refine_rot_error_deg << "\n";
+        }
+        
+        sum_trans_error += refine_trans_error;
+        sum_rot_error += refine_rot_error;
+        num_compared++;
+      } else {
+        std::cout << "[Ground Truth] Warning: No ground truth found for " << gt_filename << std::endl;
+      }
     }
     pcl::io::savePCDFileBinary(pcd_save_folder_path + "/" + src_cloud.first + ".pcd", *output_cloud_ptr);
   }
 
+  // Close error log file
+  if (error_log_file.is_open()) {
+    error_log_file.close();
+  }
+
   if (num_localized != 0) {
     std::cout << "[Localize] Average time: " << sum_time / num_localized << "[msec] per frame" << std::endl;
+  }
+
+  // Print ground truth comparison summary
+  if (use_ground_truth && num_compared > 0) {
+    std::cout << "======================================" << std::endl;
+    std::cout << "[Ground Truth Comparison Summary]" << std::endl;
+    std::cout << "Compared frames: " << num_compared << std::endl;
+    std::cout << "Average translation error: " << sum_trans_error / num_compared << " [m]" << std::endl;
+    std::cout << "Average rotation error: " << sum_rot_error / num_compared << " [rad] (" 
+              << sum_rot_error / num_compared * 180.0 / M_PI << " [deg])" << std::endl;
+    std::cout << "======================================" << std::endl;
   }
 
   return 0;
